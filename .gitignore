@@ -1,0 +1,9 @@
+bin/
+obj/
+.DS_Store
+appsettings.Local.json
+*.user
+.sa-password
+.env
+.vs/
+.vscode/
