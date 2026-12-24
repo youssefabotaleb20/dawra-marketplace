@@ -41,27 +41,27 @@ internal static class AdminManagement
         var zones = await db.QueryAsync("SELECT * FROM dbo.h_ZoneList ORDER BY zone_name", ct);
         var zoneOptions = Options(zones, "zone_id", "zone_name");
         var customerOptions = customers.Select(r => (r.Text("customer_id"), $"{r.Text("customer_name")} ({r.Text("username")})"));
-        string Form(string action, string fields, string label, string? confirm = null) => html.Post(c, Path, Hidden("action", action) + fields, label, confirm);
+        string Form(string action, string fields, string label, string? confirm = null, string css = "") => html.Post(c, Path, Hidden("action", action) + fields, label, confirm, css);
         string Filter(string label, string key, string selected, params string[] values) =>
             Select(label, key, new[] { ("All", "All") }.Concat(values.Select(v => (v, v))), selected.Length == 0 ? "All" : selected);
-        var content = Heading(profile.Text("role"), "Marketplace management", "Business profiles, customer access and delivery zones") +
+        var content = Heading("Manage the marketplace", profile.Text("role"), profile.Text("zone_name")) +
             Message(c, ("suspend", "Business suspended."), ("reinstate", "Business reinstated."), ("issue", "Voucher issued."),
                 ("blacklist", "Customer blacklisted."), ("lift", "Blacklist lifted."), ("zone", "Zone created."), ("fee", "Delivery fee updated."),
                 ("create-admin", "Admin account created."), ("assign", "Zone Admin assigned.")) +
             (super ? JumpLinks("Business profiles", "Suspend a business", "Suspended businesses", "Issue a voucher", "Blacklist a customer", "Delivery zones", "Create an admin")
                    : JumpLinks("Business profiles", "Suspend a business", "Issue a voucher", "Blacklist a customer", "Delivery zones")) +
-            "<form method='get' class='panel'>" + Filter("Status", "status", status, "Pending", "Active", "Suspended", "Rejected") +
+            "<form method='get' class='panel filter'>" + Filter("Status", "status", status, "Pending", "Active", "Suspended", "Rejected") +
             Filter("Type", "type", type, "Restaurant", "Pharmacy") + "<button type='submit'>Filter businesses</button></form>" +
             Table("Business profiles", businesses, ("business_name", "Business"), ("business_type", "Type"), ("zone_name", "Zone"),
                 ("partner_name", "Partner"), ("status", "Status"), ("opening_hour", "Opening"), ("closing_hour", "Closing")) +
             Panel("Suspend a business", active.Count == 0 ? Notice("There are no active businesses you can suspend.") : Form("suspend",
-                Select("Business", "business", active.Select(r => (r.Text("business_id"), $"{r.Text("business_name")} · {r.Text("zone_name")}"))) +
-                Input("Reason", "reason", 255), "Suspend business", "Suspend this business? It will stop taking orders and pending order parts may be cancelled.")) +
+                Select("Business", "business", active.Select(r => (r.Text("business_id"), $"{r.Text("business_name")}, {r.Text("zone_name")}"))) +
+                Input("Reason", "reason", 255), "Suspend business", "Suspend this business? It will stop taking orders and pending order parts may be cancelled.", "danger")) +
             Panel("Issue a voucher", Form("issue", Select("Customer", "customer", customerOptions) + Input("Promo code", "promo", 30) +
                 Pick("Discount type", "discount_type", "Fixed amount", "Percentage") + AmountInput("Discount amount") + Input("Expiry date", "expiry", type: "date", extra: $"min='{DateTime.Today:yyyy-MM-dd}'"), "Issue voucher")) +
             Table("Active vouchers", vouchers, ("promo_code", "Code"), ("customer_name", "Customer"), ("amount", "Amount"), ("unit", "Unit"), ("expiry_date", "Expiry")) +
             Panel("Blacklist a customer", Form("blacklist", Select("Customer", "customer", customerOptions) + Input("Reason", "reason", 255),
-                "Blacklist customer", "Blacklist this customer? They will lose access and pending orders may be cancelled.")) +
+                "Blacklist customer", "Blacklist this customer? They will lose access and pending orders may be cancelled.", "danger")) +
             Table("Blacklists you set", lists, ("customer_name", "Customer"), ("reason", "Reason")) +
             (lists.Count == 0 ? "" : Panel("Lift a blacklist", Form("lift", Select("Customer", "customer", Options(lists, "customer_id", "customer_name")), "Lift blacklist"))) +
             Table("Delivery zones", zones, ("zone_name", "Zone"), ("delivery_fee", "Delivery fee (EGP)"));
@@ -77,9 +77,9 @@ internal static class AdminManagement
                     Input("Last name", "last", 30) + Input("Username", "username", 30) + Input("Password", "password", 30, "password", extra: "autocomplete='new-password'") +
                     Input("Email", "email", 100, "email") + Input("Phone (11 digits)", "phone", 11, "tel", extra: "pattern='[0-9]{11}'") +
                     Input("Date of birth", "dob", type: "date") + Pick("Role", "role", "Super Admin", "Zone Admin") +
-                    Optional("Zone", "zone", zoneOptions, "None · Super Admin"), "Create admin")) +
+                    Optional("Zone", "zone", zoneOptions, "None (Super Admin)"), "Create admin")) +
                 Panel("Assign or move a Zone Admin", Form("assign", Select("Admin", "admin", admins.Select(r => (r.Text("admin_id"),
-                    $"{r.Text("admin_name")} ({r.Text("username")}) · {r.Text("zone_name")}"))) + Select("Zone", "zone", zoneOptions), "Assign zone"));
+                    $"{r.Text("admin_name")} ({r.Text("username")}), {r.Text("zone_name")}"))) + Select("Zone", "zone", zoneOptions), "Assign zone"));
         }
         return html.Page(c, "Marketplace management", content);
     }

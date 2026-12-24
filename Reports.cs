@@ -25,7 +25,7 @@ internal static class Reports
             return new(from, to, day);
         }
 
-        public string Filter(bool daily = false) => "<form method='get' class='panel'>" +
+        public string Filter(bool daily = false) => "<form method='get' class='panel filter'>" +
             Input("From", "from", type: "date", extra: Value(From.ToString("yyyy-MM-dd"))) +
             Input("Through", "to", type: "date", extra: Value(To.ToString("yyyy-MM-dd"))) +
             (daily ? Input("Revenue day", "day", type: "date", extra: Value(Day.ToString("yyyy-MM-dd"))) : "") +
@@ -33,11 +33,16 @@ internal static class Reports
     }
 
     private static IResult Invalid(HttpContext c, Html html) => html.Page(c, "Invalid dates",
-        Notice("Choose valid dates with the start on or before the end.") + Link(c.Request.Path.ToString(), "Reset dates"), 400);
+        Heading("Those dates don’t work", "") + Notice("Choose valid dates with the start on or before the end.") + Link(c.Request.Path.ToString(), "Reset dates"), 400);
 
-    private static string Ratings(string title, IEnumerable<Row> rows, string count) => Table(title, rows,
-        ("avg_rating", "Average rating"), (count, "Ratings"), ("five_star", "5 stars"), ("four_star", "4 stars"),
-        ("three_star", "3 stars"), ("two_star", "2 stars"), ("one_star", "1 star"));
+    private static string Ratings(string title, Row? row, string count)
+    {
+        if (row is null || row.Number(count) == 0) return Panel(title, "<p class='muted'>No ratings yet.</p>");
+        (string Key, string Label)[] stars = [("five_star", "5 stars"), ("four_star", "4 stars"), ("three_star", "3 stars"), ("two_star", "2 stars"), ("one_star", "1 star")];
+        decimal max = stars.Max(s => Number(row, s.Key));
+        return Panel(title, $"<div class='ratings'><p><strong>{Encode(Format(row.GetValueOrDefault("avg_rating")))}</strong> out of 5, from {row.Number(count)} {(row.Number(count) == 1 ? "rating" : "ratings")}</p><dl>" +
+            string.Concat(stars.Select(s => $"<div><dt>{s.Label}</dt><dd>{Street.Bar(Number(row, s.Key), max)}<span>{row.Number(s.Key)}</span></dd></div>")) + "</dl></div>");
+    }
 
     private static async Task<IResult> Partner(HttpContext c, Html html, Database db)
     {
@@ -50,9 +55,9 @@ internal static class Reports
         var sales = await db.QueryAsync("SELECT * FROM dbo.BusinessSalesReport(@id, @from, @to) ORDER BY revenue_per_product DESC, product_name",
             ct, Int("@id", id), Date("@from", period.From), Date("@to", period.To));
         var ratings = await db.QueryAsync("SELECT * FROM dbo.BusinessFeedbackOverview(@id)", ct, Int("@id", id));
-        return html.Page(c, "Business performance", Heading("Partner", "Business performance", business.Text("business_name")) + period.Filter() +
-            Table("Product sales", sales, ("product_name", "Product"), ("units_sold", "Units sold"), ("revenue_per_product", "Revenue (EGP)")) +
-            Ratings("Customer feedback · all time", ratings, "number_of_feedbacks"));
+        return html.Page(c, "Business performance", Heading("Sales and feedback", business.Text("business_name"), business.Text("zone_name")) + period.Filter() +
+            Table("Product sales", sales, "revenue_per_product", ("product_name", "Product"), ("units_sold", "Units sold"), ("revenue_per_product", "Revenue (EGP)")) +
+            Ratings("Customer feedback, all time", ratings.SingleOrDefault(), "number_of_feedbacks"));
     }
 
     private static async Task<IResult> Rider(HttpContext c, Html html, Database db)
@@ -66,10 +71,10 @@ internal static class Reports
         var history = await db.QueryAsync("SELECT * FROM dbo.My_Delivery_History(@id, @from, @to) ORDER BY assigned_at DESC",
             ct, Int("@id", id), Date("@from", period.From), Date("@to", period.To));
         var times = history.Where(r => r.GetValueOrDefault("tracking_time") is not null).Select(r => r.Number("tracking_time")).ToList();
-        return html.Page(c, "My performance", Heading("Rider", "My performance", "Earnings, completed deliveries and customer ratings") + period.Filter() +
+        return html.Page(c, "My performance", Heading("My earnings and ratings", "") + period.Filter() +
             (times.Count > 0 ? Workspaces.Metric("Average tracked minutes", times.Average().ToString("0.0")) : "") +
             Table("Delivery earnings", earnings, ("completed_deliveries", "Completed"), ("total_delivery_fees", "Delivery fees (EGP)"),
-                ("total_earnings", "Your earnings (EGP)")) + Ratings("Customer ratings · all time", ratings, "ratings_count") +
+                ("total_earnings", "Your earnings (EGP)")) + Ratings("Customer ratings, all time", ratings.SingleOrDefault(), "ratings_count") +
             Table("Delivery history", history, ("order_id", "Order"), ("business_name", "Business"), ("status", "Status"),
                 ("assigned_at", "Assigned"), ("picked_up_at", "Picked up"), ("delivered_at", "Delivered"), ("tracking_time", "Minutes")));
     }
@@ -91,16 +96,16 @@ internal static class Reports
         var riders = await db.QueryAsync("SELECT * FROM dbo.RiderPerformanceSummary ORDER BY completed_deliveries, avg_rating, rider_name", ct);
         var products = await db.QueryAsync("SELECT * FROM dbo.TopSellingProducts ORDER BY units_sold DESC, product_id", ct);
         var ratings = await db.QueryAsync("SELECT * FROM dbo.BusinessRatingsSummary ORDER BY CASE WHEN avg_rating IS NULL THEN 1 ELSE 0 END, avg_rating DESC, business_name", ct);
-        return html.Page(c, "Platform reports", Heading("Admin", "Platform reports", "Compare zones, revenue, rider performance and the marketplace catalog.") + period.Filter(true) +
-            Table("Zone comparison · order metrics for selected period", zones, ("zone_name", "Zone"), ("business_count", "Active businesses"),
+        return html.Page(c, "Platform reports", Heading("Platform reports", "") + period.Filter(true) +
+            Table("Zones in this period", zones, "platform_commission", ("zone_name", "Zone"), ("business_count", "Active businesses"),
                 ("number_of_orders", "Orders"), ("avg_order_total", "Average order (EGP)"), ("platform_commission", "Commission (EGP)"),
                 ("delivery_count", "Deliveries (all time)"), ("avg_tracking_time", "Avg. minutes (all time)")) +
             Workspaces.Metric("Commission for selected day", EGP(revenue.Sum(r => Number(r, "platform_commission")))) +
-            Table("Daily revenue", revenue, ("zone_name", "Zone"), ("business_type", "Type"), ("number_of_suborders", "Order parts"),
+            Table("Daily revenue", revenue, "gross_sales", ("zone_name", "Zone"), ("business_type", "Type"), ("number_of_suborders", "Order parts"),
                 ("gross_sales", "Gross sales (EGP)"), ("delivery_fees", "Delivery fees (EGP)"), ("platform_commission", "Commission (EGP)")) +
-            Table("Top riders for selected period", topRiders, ("rider_rank", "Rank"), ("rider_name", "Rider"), ("completed_delivery_count", "Completed")) +
-            Table("Rider performance · all time", riders, ("rider_name", "Rider"), ("zone_name", "Zone"), ("completed_deliveries", "Completed"), ("avg_rating", "Average rating")) +
-            Table("Top-selling products", products, ("product_name", "Product"), ("business_name", "Business"), ("business_type", "Type"),
+            Table("Top riders in this period", topRiders, "completed_delivery_count", ("rider_rank", "Rank"), ("rider_name", "Rider"), ("completed_delivery_count", "Completed")) +
+            Table("All riders, all time", riders, ("rider_name", "Rider"), ("zone_name", "Zone"), ("completed_deliveries", "Completed"), ("avg_rating", "Average rating")) +
+            Table("Best-selling products, all time", products, "units_sold", ("product_name", "Product"), ("business_name", "Business"), ("business_type", "Type"),
                 ("units_sold", "Units sold"), ("total_revenue", "Revenue (EGP)")) +
             Table("Business ratings", ratings, ("business_name", "Business"), ("avg_rating", "Average rating"), ("ratings_count", "Ratings")));
     }

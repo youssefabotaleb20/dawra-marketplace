@@ -11,36 +11,42 @@ public sealed class Html(IAntiforgery antiforgery)
 
     public static string Encode(object? value) => WebUtility.HtmlEncode(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "");
 
-    public string Post(HttpContext context, string action, string fields, string label, string? confirm = null)
+    // `content` replaces the plain button label with trusted markup (an icon); `label` is then the button's accessible name.
+    public string Post(HttpContext context, string action, string fields, string label, string? confirm = null, string css = "", string? content = null)
     {
         var token = antiforgery.GetAndStoreTokens(context);
         var confirmation = confirm is null ? "" : $" data-confirm='{Encode(confirm)}'";
         return $"<form method='post' action='{Encode(action)}'{confirmation}>" +
             Hidden(token.FormFieldName, token.RequestToken) + fields +
-            $"<button type='submit'>{Encode(label)}</button></form>";
+            $"<button type='submit'{(css.Length > 0 ? $" class='{css}'" : "")}{(content is null ? "" : $" aria-label='{Encode(label)}'")}>{content ?? Encode(label)}</button></form>";
     }
 
     public IResult Page(HttpContext context, string title, string content, int status = 200)
     {
-        var navigation = context.User.Identity?.IsAuthenticated == true
-            ? "<a href='/home'>Workspace</a>" + Flow.Navigation(context) + Post(context, "/logout", "", "Log out")
-            : "<a href='/#roles'>Choose a role</a>";
+        bool signedIn = context.User.Identity?.IsAuthenticated == true;
+        var navigation = signedIn ? Flow.Navigation(context) : "<a href='/#roles'>Log in or register</a>";
+        var logout = signedIn ? Post(context, "/logout", "", "Log out", css: "quiet") : "";
         return Results.Content($$"""
         <!doctype html>
         <html lang='en'>
         <head>
           <meta charset='utf-8'>
           <meta name='viewport' content='width=device-width, initial-scale=1'>
-          <title>{{Encode(title)}} · Dawra</title>
+          <meta name='theme-color' content='#123c9c'>
+          <title>{{Encode(title)}} | Dawra</title>
+          <link rel='icon' href='/favicon.svg' type='image/svg+xml'>
+          <link rel='preload' href='/fonts/lalezar-latin-400-normal.woff2' as='font' type='font/woff2' crossorigin>
+          <link rel='preload' href='/fonts/readex-pro-latin-wght-normal.woff2' as='font' type='font/woff2' crossorigin>
           <link rel='stylesheet' href='/assets/style.css'>
           <script src='/assets/app.js' defer></script>
         </head>
         <body data-role='{{Roles.FirstOrDefault(context.User.IsInRole)}}'>
           <a class='skip' href='#content'>Skip to content</a>
-          <header class='site-header'><div class='header-inner'><a class='brand' href='/' aria-label='Dawra home'><span class='brand-mark' aria-hidden='true'>↗</span>Dawra</a>
-          <nav aria-label='Main navigation'>{{navigation}}</nav></div></header>
+          <aside class='portfolio-note' aria-label='About this site'><p><strong>Portfolio project.</strong> Dawra is not a real delivery service. The shops, people and orders are made up, and no payment is taken.</p></aside>
+          <header class='site-header'><div class='header-inner'><a class='brand' href='/' aria-label='Dawra home'>Dawra<span lang='ar' dir='rtl'>دورة</span></a>
+          <nav class='main-nav' aria-label='Main navigation'>{{navigation}}</nav>{{logout}}</div></header>
           <main id='content'>{{content}}</main>
-          <footer><strong>Dawra</strong><span>Team 89 · Databases I</span></footer>
+          <footer class='site-footer'><p>Dawra (دورة) is Arabic for a round, like the one a rider makes from shop to door.</p><p>Built by a team of five for the Databases I course at the German University in Cairo.</p></footer>
         </body>
         </html>
         """, "text/html; charset=utf-8", statusCode: status);
@@ -63,16 +69,29 @@ public sealed class Html(IAntiforgery antiforgery)
     public static string Notice(string? message, bool success = false) => string.IsNullOrEmpty(message) ? "" :
         $"<p class='notice {(success ? "success" : "error")}' role='{(success ? "status" : "alert")}'>{Encode(message)}</p>";
 
-    public static string Heading(string category, string title, string description) =>
-        $"<div class='page-heading'><p class='eyebrow'>{Encode(category)}</p><h1>{Encode(title)}</h1><p>{Encode(description)}</p></div>";
+    public static string Heading(string title, string description, string zone = "") =>
+        $"<div class='page-heading'><div><h1>{Encode(title)}</h1>{(description.Length > 0 ? $"<p>{Encode(description)}</p>" : "")}</div>{Street.Sign(zone)}</div>";
 
-    public static string Table(string title, IEnumerable<Row> rows, params (string Key, string Label)[] columns)
+    public static string Table(string title, IEnumerable<Row> rows, params (string Key, string Label)[] columns) => Table(title, rows, null, columns);
+
+    // `bar` names the numeric column that also gets a bar, scaled to the largest value in the table.
+    public static string Table(string title, IEnumerable<Row> source, string? bar, params (string Key, string Label)[] columns)
     {
-        var body = string.Concat(rows.Select(row => "<tr>" + string.Concat(columns.Select(c =>
-            $"<td>{Encode(Format(row.GetValueOrDefault(c.Key)))}</td>")) + "</tr>"));
+        var rows = source.ToList();
+        bool Numeric(string key) => rows.Select(r => r.GetValueOrDefault(key)).FirstOrDefault(v => v is not null) is int or decimal or long;
+        var numbers = columns.Where(c => Numeric(c.Key)).Select(c => c.Key).ToHashSet();
+        decimal max = bar is null || rows.Count == 0 ? 0 : rows.Max(r => Flow.Number(r, bar));
+        string Cell(Row row, string key)
+        {
+            var value = row.GetValueOrDefault(key);
+            var text = key == "status" ? Street.Chip(Format(value)) : Encode(Format(value));
+            if (key == bar) return $"<td class='num has-bar'><span>{text}</span>{Street.Bar(Flow.Number(row, key), max)}</td>";
+            return $"<td{(numbers.Contains(key) ? " class='num'" : "")}>{text}</td>";
+        }
+        var body = string.Concat(rows.Select(row => "<tr>" + string.Concat(columns.Select(c => Cell(row, c.Key))) + "</tr>"));
         if (body.Length == 0) return $"<section class='panel' id='{Flow.Slug(title)}'><h2>{Encode(title)}</h2><p class='muted'>No records to show.</p></section>";
-        return $"<section class='panel' id='{Flow.Slug(title)}'><h2>{Encode(title)}</h2><div class='table-scroll'><table aria-label='{Encode(title)}'><thead><tr>" +
-                        string.Concat(columns.Select(c => $"<th scope='col'>{Encode(c.Label)}</th>")) + "</tr></thead><tbody>" + body + "</tbody></table></div></section>";
+        return $"<section class='panel' id='{Flow.Slug(title)}'><h2>{Encode(title)}</h2><div class='table-scroll' role='region' tabindex='0' aria-label='{Encode(title)}'><table><thead><tr>" +
+                        string.Concat(columns.Select(c => $"<th scope='col'{(numbers.Contains(c.Key) ? " class='num'" : "")}>{Encode(c.Label)}</th>")) + "</tr></thead><tbody>" + body + "</tbody></table></div></section>";
     }
 
     public static string Format(object? value) => value switch
@@ -86,7 +105,7 @@ public sealed class Html(IAntiforgery antiforgery)
     };
 
     public static string Hours(object? opening, object? closing) =>
-        opening is TimeSpan open && closing is TimeSpan close && open == close ? "Open 24 hours" : $"Hours {Format(opening)} to {Format(closing)}";
+        opening is TimeSpan open && closing is TimeSpan close && open == close ? "Open 24 hours" : $"Open {Format(opening)} to {Format(closing)}";
 
     public static int UserId(HttpContext context) => int.Parse(context.User.FindFirstValue(ClaimTypes.NameIdentifier)!, CultureInfo.InvariantCulture);
 

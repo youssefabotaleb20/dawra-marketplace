@@ -6,7 +6,9 @@ Most of the business logic lives in the database: about 40 stored procedures and
 
 Built by a team of five as the Databases I course project at the German University in Cairo (Winter 2026).
 
-**Live demo:** none. It needs SQL Server, so it runs locally (see [Run it locally](#run-it-locally)).
+**Live demo:** none. It needs SQL Server, so it runs locally (see [Run it locally](#run-it-locally)). Every page says that this is a portfolio project with made-up shops and orders.
+
+The look comes from Cairo streets: enamel street signs in English and Arabic, painted shopfronts and paper receipts. *Dawra* (دورة) is Arabic for a round, the trip a rider makes from shop to door.
 
 ![Landing page](docs/screenshots/01-landing.png)
 
@@ -40,6 +42,12 @@ Built by a team of five as the Databases I course project at the German Universi
 - Go available or unavailable, see active deliveries, mark them picked up and delivered.
 - Earnings, rating summary and delivery history.
 
+**Motion that explains the product**
+- The front page map shows one order leaving two shops with two riders and arriving at one door. It can be paused, and it stops when it is off screen.
+- Open shops roll their shutter up; closed ones keep it down. A clicked shopfront grows into the shop's page.
+- On the order page the rider drives along the road to the step the delivery has reached.
+- With "reduce motion" turned on, everything is still.
+
 **Admins**
 - Approve, reject, suspend and reinstate businesses; blacklist customers; issue vouchers.
 - Super admins create admins, zones and delivery fees; zone admins only manage their own zone.
@@ -50,7 +58,7 @@ Built by a team of five as the Databases I course project at the German Universi
 | Layer | Tools |
 | --- | --- |
 | Database | Microsoft SQL Server 2022, T-SQL: 25 tables, 41 stored procedures, 38 functions, 14 views |
-| Web | ASP.NET Core on .NET 10 (minimal APIs, server-rendered HTML, no JavaScript framework), Microsoft.Data.SqlClient |
+| Web | ASP.NET Core on .NET 10 (minimal APIs, server-rendered HTML, plain CSS and JavaScript, no framework), Microsoft.Data.SqlClient |
 | Security | Cookie authentication with roles, antiforgery tokens on every POST, rate-limited login and sign-up, Content-Security-Policy, parameterised SQL only |
 | Local setup | Docker (SQL Server container) on macOS/Linux, `sqlcmd` on Windows |
 
@@ -123,7 +131,8 @@ Not deployed. It needs a SQL Server instance, which has no free always-on host t
 
 ```
 Program.cs            app setup: auth, antiforgery, rate limits, security headers, error pages
-Accounts.cs           landing page, login and registration for each role
+Landing.cs            public front page with the animated map
+Accounts.cs           login and registration for each role
 Workspaces.cs         each role's home page
 Shop.cs               browse, business page, cart, checkout, addresses, cards, favourites
 CustomerOrders.cs     order list, order tracking with arrival estimates, cancel, reorder, feedback
@@ -131,8 +140,12 @@ PartnerManagement.cs  business profile and product catalog
 AdminManagement.cs    approvals, suspensions, blacklist, vouchers, zones, admins
 Reports.cs            partner, rider and admin reports
 Database.cs           thin SqlClient wrapper (queries and stored procedure calls)
-Html.cs, Assets.cs    page layout, components, CSS and a little JS
+Html.cs               page layout, forms and tables
+Street.cs             the drawn parts: signs, shopfronts, product drawings, delivery road, receipts
 Flow.cs, Messages.cs  form helpers and error-code messages
+wwwroot/assets/       style.css and app.js
+wwwroot/images/       product drawings, icons and the map, all SVG
+wwwroot/fonts/        Lalezar and Readex Pro (Open Font License), served from the site itself
 database/             SQL scripts (schema, seed data, web helpers)
 docs/                 architecture notes and screenshots
 ```

@@ -25,8 +25,8 @@ internal static class PartnerManagement
     {
         if (!db.IsConfigured) return Unavailable(c, html);
         var business = (await Business(c, db)).SingleOrDefault();
-        string Form(string action, string body, string button) => html.Post(c, Path, Hidden("action", action) + body, button);
-        var content = Heading("Partner", "Manage business", "Register your business and manage its products.") +
+        string Form(string action, string body, string button, string css = "") => html.Post(c, Path, Hidden("action", action) + body, button, css: css);
+        var content = Heading("Manage business", business is null ? "Register your business to start selling." : "Your opening hours, products and discounts.") +
             Message(c, ("registered", "Business submitted for approval."), ("saved", "Changes saved."));
         if (business is null || business.Text("status") == "Rejected")
         {
@@ -38,35 +38,41 @@ internal static class PartnerManagement
                 FieldInput("Website", "website", "url", "maxlength='255'") +
                 Select("Delivery zone", "zone", Options(zones, "zone_id", "zone_name")) +
                 FieldInput("Opening hour", "opening", "time", "required") + FieldInput("Closing hour", "closing", "time", "required") +
-                FieldInput("Expected delivery minutes", "minutes", "number", "required min='1'") + Phone() +
+                FieldInput("Expected delivery minutes", "minutes", "number", "required min='1'") + Phone("Phone (11 digits)") +
                 Pick("Business type", "type", "Restaurant", "Pharmacy") +
-                FieldInput("Cuisine type (restaurant)", "cuisine", "text", "maxlength='50'") +
-                FieldInput("Food category (restaurant)", "food", "text", "maxlength='50'") +
-                FieldInput("Pharmacy type (pharmacy)", "pharmacy", "text", "maxlength='50'"), "Submit for approval"));
+                FieldInput("Cuisine type (restaurant)", "cuisine", "text", "maxlength='50' data-when='type=Restaurant'") +
+                FieldInput("Food category (restaurant)", "food", "text", "maxlength='50' data-when='type=Restaurant'") +
+                FieldInput("Pharmacy type (pharmacy)", "pharmacy", "text", "maxlength='50' data-when='type=Pharmacy'"), "Submit for approval"));
             return html.Page(c, "Manage business", content);
         }
         var phones = await db.QueryAsync("SELECT * FROM dbo.h_BusinessPhones(@id)", c.RequestAborted, Int("@id", business.Number("business_id")));
-        content += Panel(business.Text("business_name"), $"<p class='status'>{Encode(business.Text("status"))}</p>" +
+        content += Panel(business.Text("business_name"), $"<p>{Street.Chip(business.Text("status"))}</p>" +
             (business.Text("suspension_reason") is { Length: > 0 } reason ? Notice(reason) : "") +
-            Form("profile", FieldInput("Opening hour", "opening", "time", Value(business.Text("opening_hour"))) +
-                FieldInput("Closing hour", "closing", "time", Value(business.Text("closing_hour"))) +
-                FieldInput("Website", "website", "url", "maxlength='255' " + Value(business.Text("link_website"))) + Phone(), "Update business")) +
+            Form("profile", FieldInput("Opening hour", "opening", "time", Value(Format(business.GetValueOrDefault("opening_hour")))) +
+                FieldInput("Closing hour", "closing", "time", Value(Format(business.GetValueOrDefault("closing_hour")))) +
+                FieldInput("Website", "website", "url", "maxlength='255' " + Value(Street.Website(business.Text("link_website")))) + Phone("New phone (11 digits)"), "Update business") +
+            "<p class='muted'>Each update adds one more phone number to your business.</p>") +
             Table("Business phones", phones, ("phone", "Phone"));
         var products = await db.QueryAsync("SELECT * FROM dbo.h_MyProducts(@id) ORDER BY product_name", c.RequestAborted, Int("@id", UserId(c)));
-        content += Panel("Add a product", Form("product", ProductFields(null), "Add product"));
+        content += Panel("Add a product", Form("product", ProductFields(null), "Add product")) + "<section class='catalog'><h2>Products</h2>" +
+            (products.Count == 0 ? "<p class='muted'>No products yet. Add your first one above.</p>" : "");
         foreach (var product in products)
         {
             var id = Hidden("product", product.Text("product_id"));
             bool available = product.Flag("is_available");
-            content += Panel(product.Text("product_name"), Form("product", id + ProductFields(product), "Save product") +
-                Form("availability", id + Hidden("available", available ? "0" : "1"), available ? "Deactivate" : "Reactivate") +
+            decimal discount = Number(product, "discount_amount");
+            content += $"<details class='panel catalog-item'><summary>{Street.Goods(product.Text("product_name"), product.Text("category"))}<strong>{Encode(product.Text("product_name"))}</strong>" +
+                $"<span>{EGP(Number(product, "final_price"))}{(discount > 0 ? $" <s>{EGP(Number(product, "price"))}</s>" : "")}</span>{Street.Chip(available ? "On sale" : "Hidden")}</summary>" +
+                (Form("product", id + ProductFields(product), "Save product") +
+                Form("availability", id + Hidden("available", available ? "0" : "1"), available ? "Stop selling it" : "Sell it again", "secondary") +
                 Form("discount", id + FieldInput("Discount amount (EGP). Enter 0 to remove it.", "discount", "number",
-                    $"min='0' max='{(Number(product, "price") / 2).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}' step='0.01' required " + Value(product.Text("discount_amount"))), "Save discount"));
+                    $"min='0' max='{(Number(product, "price") / 2).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}' step='0.01' required " + Value(product.Text("discount_amount"))), "Save discount", "secondary")) + "</details>";
         }
-        return html.Page(c, "Manage business", content);
+        return html.Page(c, "Manage business", content + "</section>");
     }
 
-    private static string Phone() => FieldInput("Add phone (11 digits)", "phone", "tel", "pattern='[0-9]{11}' maxlength='11'");
+    // Register_Business and Update_Business_Info both reject a call without a new phone number, so the forms ask for one up front.
+    private static string Phone(string label) => FieldInput(label, "phone", "tel", "pattern='[0-9]{11}' maxlength='11' inputmode='numeric' required");
 
     private static string ProductFields(Row? row) =>
         FieldInput("Name", "name", "text", "maxlength='100' required " + Value(row?.Text("product_name"))) +
@@ -119,7 +125,7 @@ internal static class PartnerManagement
         var ct = c.RequestAborted;
         var about = f.Field("action") == "profile" ? "profile" : "registered";
         var phone = f.Field("phone");
-        var website = f.Field("website");
+        var website = Street.Website(f.Field("website"));
         var opening = f.Field("opening");
         var closing = f.Field("closing");
         if (phone.Length != 0 && (phone.Length != 11 || !phone.All(char.IsAsciiDigit)) ||
