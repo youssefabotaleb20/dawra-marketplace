@@ -24,22 +24,11 @@ internal static class Flow
     public static string JumpLinks(params string[] titles) =>
         "<nav class='jump' aria-label='On this page'>" + string.Concat(titles.Select(t => $"<a href='#{Slug(t)}'>{Encode(t)}</a>")) + "</nav>";
 
-    // Shows where one part of an order is in its journey: Placed, rider assigned, picked up, delivered.
-    public static string Tracker(string status, object? placed, object? assigned, object? pickedUp, object? delivered)
-    {
-        string[] labels = ["Placed", "Rider assigned", "Picked up", "Delivered"];
-        object?[] times = [placed, assigned, pickedUp, delivered];
-        int reached = status switch { "Placed" => 0, "Assigned" => 1, "Picked Up" => 2, "Delivered" => 3, _ => -1 };
-        var steps = labels.Select((label, i) =>
-        {
-            string css = status == "Delivered" || i < reached ? "done" : i == reached ? "now" : "";
-            string time = times[i] is DateTime at ? $"<small>{at.ToString("dd MMM, HH:mm", CultureInfo.InvariantCulture)}</small>" : "";
-            return $"<li class='{css}'>{Encode(label)}{time}</li>";
-        });
-        return $"<ol class='tracker{(status == "Cancelled" ? " cancelled" : "")}' aria-label='Progress: {Encode(status)}'>{string.Concat(steps)}</ol>";
-    }
     public static string Value(object? value) => $"value='{Encode(value)}'";
     public static string EGP(decimal value) => $"EGP {value.ToString("0.00", CultureInfo.InvariantCulture)}";
+    public static string OrderList(IEnumerable<Row> orders) => "<ul class='order-list'>" + string.Concat(orders.Select(o =>
+        $"<li><a href='/shop/orders/{o.Number("order_id")}'><strong>Order {o.Number("order_id")}</strong><span>{Encode(Format(o.GetValueOrDefault("order_date")))}</span>" +
+        $"<span>{Encode(o.Text("zone_name"))}</span>{Street.Chip(o.Text("status"))}<b>{EGP(Number(o, "total_amount"))}</b></a></li>")) + "</ul>";
     public static decimal Number(Row row, string key) => Convert.ToDecimal(row.GetValueOrDefault(key), CultureInfo.InvariantCulture);
     public static IEnumerable<(string Value, string Label)> Options(IEnumerable<Row> rows, string value, string label) =>
         rows.Select(row => (row.Text(value), row.Text(label)));
@@ -59,14 +48,16 @@ internal static class Flow
         return int.TryParse(result, out int code) && code is >= -9 and <= -1 ? Notice(Messages.For(context.Request.Query["about"].ToString(), code)) : "";
     }
     public static IResult Unavailable(HttpContext context, Html html) => html.Page(context, "Database connection required",
-        Heading("SQL Server", "Database connection required", "Configure SQL Server, then reopen this page.") + Link("/", "Back to start"), 503);
+        Heading("Database connection required", "Configure SQL Server, then reopen this page.") + Link("/", "Back to start"), 503);
 
     public static string Navigation(HttpContext context)
     {
-        if (context.User.IsInRole("Customer")) return "<a href='/shop'>Browse</a><a href='/shop/cart'>Cart</a><a href='/shop/orders'>Orders</a><a href='/shop/favorites'>Favorites</a>";
-        if (context.User.IsInRole("Partner")) return "<a href='/partner/manage'>Manage business</a><a href='/partner/reports'>Reports</a>";
-        if (context.User.IsInRole("Rider")) return "<a href='/rider/reports'>Reports</a>";
-        if (context.User.IsInRole("Admin")) return "<a href='/admin/manage'>Manage</a><a href='/admin/reports'>Reports</a>";
+        static string Item(string href, string icon, string label) => $"<a href='{href}'>{Street.Icon(icon)}<span>{label}</span></a>";
+        if (context.User.IsInRole("Customer")) return Item("/customer", "home", "Account") + Item("/shop", "shop", "Browse") + Item("/shop/cart", "cart", "Cart") +
+            Item("/shop/orders", "orders", "Orders") + Item("/shop/favorites", "heart", "Favorites");
+        if (context.User.IsInRole("Partner")) return Item("/partner", "shop", "My business") + Item("/partner/manage", "edit", "Manage") + Item("/partner/reports", "chart", "Reports");
+        if (context.User.IsInRole("Rider")) return Item("/rider", "home", "Deliveries") + Item("/rider/reports", "chart", "Reports");
+        if (context.User.IsInRole("Admin")) return Item("/admin", "home", "Overview") + Item("/admin/manage", "edit", "Manage") + Item("/admin/reports", "chart", "Reports");
         return "";
     }
 }

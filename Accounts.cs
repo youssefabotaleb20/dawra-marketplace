@@ -13,7 +13,7 @@ public static class Accounts
 
     public static void Map(WebApplication app)
     {
-        app.MapGet("/", Landing);
+        app.MapGet("/", Landing.Page);
         app.MapGet("/login/{role}", (HttpContext context, Html html, string role, bool? registered) =>
             Role(role) is { } selected ? Login(context, html, selected, registered: registered == true) : Results.NotFound());
         app.MapPost("/login/{role}", SignIn).RequireRateLimiting("account");
@@ -27,53 +27,18 @@ public static class Accounts
         }).RequireAuthorization();
     }
 
-    private static IResult Landing(HttpContext context, Html html)
+    private static IResult Login(HttpContext context, Html html, string role, string? error = null, bool registered = false, int status = 200, string username = "")
     {
         if (context.User.Identity?.IsAuthenticated == true) return Results.Redirect("/home");
-
-        var descriptions = new Dictionary<string, string>
-        {
-            ["Customer"] = "Shop nearby restaurants and pharmacies. Follow your order to the door.",
-            ["Partner"] = "List your business, run your catalog, and see what’s selling.",
-            ["Rider"] = "Go available, manage deliveries, and track your earnings.",
-            ["Admin"] = "Review businesses, manage zones, and monitor marketplace activity."
-        };
-        var cards = string.Concat(Roles.Select(role =>
-        {
-            var slug = role.ToLowerInvariant();
-            return $"<article class='role-card {slug}' aria-labelledby='{slug}-title'>" +
-                $"<span class='role-icon' aria-hidden='true'><i></i></span><h3 id='{slug}-title'>{role}</h3>" +
-                $"<p>{descriptions[role]}</p><div class='actions'>" + Link($"/login/{slug}", "Log in", "button") +
-                (role == "Admin" ? "" : Link($"/register/{slug}", "Register", "text-link")) + "</div></article>";
-        }));
-        return html.Page(context, "Local delivery marketplace", """
-            <section class='hero' aria-labelledby='hero-title'>
-              <div class='hero-copy'>
-                <p class='eyebrow'>Local delivery marketplace</p>
-                <h1 id='hero-title'>Good things.<br><em>Close by.</em></h1>
-                <p class='hero-description'>Order from neighborhood restaurants and pharmacies and follow your delivery to the door.</p>
-                <a class='button' href='#roles'>Choose your role <span aria-hidden='true'>↓</span></a>
-              </div>
-              <div class='hero-media'>
-                <img src='/images/neighborhood-delivery.jpg' width='1200' height='900' fetchpriority='high' alt='A courier carrying an orange delivery bag past a neighborhood market.'>
-              </div>
-            </section>
-            <section class='role-section' id='roles' aria-labelledby='roles-title'>
-              <h2 id='roles-title'>How are you using Dawra?</h2>
-            """ + $"<div class='role-grid landing-roles'>{cards}</div></section>");
-    }
-
-    private static IResult Login(HttpContext context, Html html, string role, string? error = null, bool registered = false, int status = 200)
-    {
-        if (context.User.Identity?.IsAuthenticated == true) return Results.Redirect("/home");
-        var fields = Input("Username", "username", 30, extra: "autocomplete='username'") +
+        var fields = Input("Username", "username", 30, extra: "autocomplete='username' " + Flow.Value(username)) +
             Input("Password", "password", 30, "password", extra: "autocomplete='current-password'");
         var form = html.Post(context, $"/login/{role}", fields, "Log in");
-        var register = role == "Admin" ? "" : Link($"/register/{role}", "Create an account");
+        var register = role == "Admin" ? "" : $"<p>New here? {Link($"/register/{role}", "Create an account", "text-link")}</p>";
+        var others = string.Concat(Roles.Where(other => other != role).Select(other => Link($"/login/{other}", other, "text-link")));
         return html.Page(context, $"{role} login", "<section class='auth panel'>" +
-            Heading(role, "Log in", "Enter your username and password.") + Notice(error) +
+            Heading($"{role} log in", "") + Notice(error) +
             Notice(registered ? "Account created. You can log in now." : null, true) +
-            form + $"<div class='actions'>{register}{Link("/#roles", "Change role")}</div></section>", status);
+            form + $"{register}<p class='other-roles'>Not a {role.ToLowerInvariant()}? Log in as {others}</p></section>", status);
     }
 
     private static async Task<IResult> SignIn(HttpContext context, Html html, Database database, string role)
@@ -84,7 +49,7 @@ public static class Accounts
         var username = form["username"].ToString().Trim();
         var password = form["password"].ToString();
         if (username.Length is < 1 or > 30 || password.Length is < 1 or > 30)
-            return Login(context, html, selected, "Enter a username and password of up to 30 characters.", status: 400);
+            return Login(context, html, selected, "Enter a username and password of up to 30 characters.", status: 400, username: username);
         if (!database.IsConfigured) return Login(context, html, selected, "The database connection has not been configured.", status: 503);
         // The function name comes from the closed list of supported roles.
         var rows = await database.QueryAsync($"""
@@ -92,7 +57,7 @@ public static class Accounts
                         THEN dbo.h_GetUserId(@username) END AS user_id;
             """, context.RequestAborted, Database.Text("@username", username, 30), Database.Text("@password", password, 30));
         if (rows.Single().GetValueOrDefault("user_id") is not int id)
-            return Login(context, html, selected, "Wrong username or password.", status: 401);
+            return Login(context, html, selected, "Wrong username or password.", status: 401, username: username);
         var claims = new[] { new Claim(ClaimTypes.NameIdentifier, id.ToString(CultureInfo.InvariantCulture)),
             new Claim(ClaimTypes.Name, username), new Claim(ClaimTypes.Role, selected) };
         await context.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
@@ -103,6 +68,10 @@ public static class Accounts
     {
         if (Role(role) is not { } selected || selected == "Admin") return Results.NotFound();
         if (context.User.Identity?.IsAuthenticated == true) return Results.Redirect("/home");
+        // After an error, keep everything the person typed except the password.
+        string Kept(string key) => HttpMethods.IsPost(context.Request.Method) ? context.Request.Form[key].ToString() : "";
+        string Input(string label, string name, int length = 0, string type = "text", bool required = true, string extra = "") =>
+            Html.Input(label, name, length, type, required, extra + (type == "password" ? "" : " " + Flow.Value(Kept(name))));
         var fields = Input("First name", "first_name", 30) + Input("Middle name", "middle_name", 30, required: false) +
             Input("Last name", "last_name", 30) + Input("Username", "username", 30, extra: "autocomplete='username'") +
             Input("Password", "password", 30, "password", extra: "autocomplete='new-password'") +
@@ -114,11 +83,11 @@ public static class Accounts
                 ? await database.QueryAsync("SELECT zone_id, zone_name FROM dbo.h_ZoneList ORDER BY zone_name", context.RequestAborted)
                 : [];
             fields += Input("Vehicle type", "vehicle_type", 30) + Input("Plate number", "plate_no", 15) +
-                Input("License number", "license_no", 20) + Select("Delivery zone", "zone_id", zones.Select(z => (z.Text("zone_id"), z.Text("zone_name"))));
+                Input("License number", "license_no", 20) + Select("Delivery zone", "zone_id", zones.Select(z => (z.Text("zone_id"), z.Text("zone_name"))), Kept("zone_id"));
             if (zones.Count == 0) error ??= "A delivery zone is required. Registration opens once an admin adds a zone.";
         }
         return html.Page(context, $"{selected} registration", "<section class='auth panel'>" +
-            Heading(selected, "Create an account", "Enter your details to register.") + Notice(error) +
+            Heading($"Register as a {selected.ToLowerInvariant()}", "") + Notice(error) +
             html.Post(context, $"/register/{selected}", fields, "Register") +
             $"<div class='actions'>{Link($"/login/{selected}", "Already registered? Log in")}</div></section>", status);
     }

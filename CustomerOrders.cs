@@ -22,13 +22,9 @@ internal static class CustomerOrders
     private static async Task<IResult> History(HttpContext ctx, Html html, Database db)
     {
         var orders = await Orders(ctx, db);
-        var content = Heading("Customer", "My orders", "Open an order to see the status of each delivery.") + Message(ctx, ("placed", "Order placed."));
+        var content = Heading("My orders", "Open an order to see the status of each delivery.") + Message(ctx, ("placed", "Order placed."));
         if (orders.Count == 0) return html.Page(ctx, "My orders", content + Panel("No orders yet", Link("/shop", "Browse businesses", "button")));
-        foreach (var order in orders)
-            content += Panel($"Order {order.Number("order_id")}",
-                $"<p class='status'>{Encode(order.Text("status"))}</p><p>{Encode(Format(order.GetValueOrDefault("order_date")))} · {EGP(Number(order, "total_amount"))}</p>" +
-                Link($"/shop/orders/{order.Number("order_id")}", "View order"));
-        return html.Page(ctx, "My orders", content);
+        return html.Page(ctx, "My orders", content + OrderList(orders));
     }
 
     private static Task<List<Row>> Parts(HttpContext ctx, Database db, int id) => db.QueryAsync(
@@ -45,17 +41,20 @@ internal static class CustomerOrders
         var zoneMinutes = Convert.ToDouble(performance?.GetValueOrDefault("avg_tracking_time") ?? 0d, CultureInfo.InvariantCulture);
         // Order times are written with SQL Server's GETDATE(), so "now" must come from the same clock (the web server may be in another time zone).
         var now = (DateTime)(await db.QueryAsync("SELECT GETDATE() AS now", ct)).Single()["now"]!;
-        var content = Heading("Customer", $"Order {id}", order.Text("zone_name")) +
+        var content = Heading($"Order {id}", $"Placed {Format(order.GetValueOrDefault("order_date"))}", order.Text("zone_name")) +
             Message(ctx, ("cancelled", "Order cancelled. The refund was recorded."), ("feedback", "Feedback submitted. Thank you."), ("rated", "Rider rating submitted. Thank you.")) +
-            Panel("Order summary", $"<p class='status'>{Encode(order.Text("status"))}</p><p>Total {EGP(Number(order, "total_amount"))}" +
-                (Number(order, "discount_amount") > 0 ? $" (voucher saved {EGP(Number(order, "discount_amount"))})" : "") + $" · {Encode(order.Text("payment_method"))}</p>" +
-                (Number(order, "refunded_amount") > 0 ? $"<p>Refunded {EGP(Number(order, "refunded_amount"))}</p>" : ""));
+            "<div class='split'><div>";
+        var aside = Street.Receipt($"<h2>Receipt {Street.Chip(order.Text("status"))}</h2><dl>" +
+            string.Concat(parts.Select(p => Street.Line(p.Text("business_name"), EGP(Number(p, "total_price"))) + Street.Line("Delivery", EGP(Number(p, "delivery_fee")), "sub"))) +
+            (Number(order, "discount_amount") > 0 ? Street.Line("Voucher", "−" + EGP(Number(order, "discount_amount"))) : "") +
+            Street.Line("Total", EGP(Number(order, "total_amount")), "total") + Street.Line("Paid by", order.Text("payment_method")) +
+            (Number(order, "refunded_amount") > 0 ? Street.Line("Refunded", EGP(Number(order, "refunded_amount"))) : "") + "</dl>");
         foreach (var part in parts)
         {
             string status = part.Text("status");
-            string body = Tracker(status, order.GetValueOrDefault("order_date"), part.GetValueOrDefault("assigned_at"), part.GetValueOrDefault("picked_up_at"), part.GetValueOrDefault("delivered_at")) +
-                $"<p class='status'>{Encode(status)}</p>" + $"<p>Rider {Encode(Format(part.GetValueOrDefault("rider_name")))}</p>" +
-                $"<p>Products {EGP(Number(part, "total_price"))} · Delivery {EGP(Number(part, "delivery_fee"))}</p>";
+            string body = Street.Road(status, order.GetValueOrDefault("order_date"), part.GetValueOrDefault("assigned_at"), part.GetValueOrDefault("picked_up_at"), part.GetValueOrDefault("delivered_at")) +
+                (status == "Cancelled" ? $"<p>{Street.Chip(status)}</p>" : "") +
+                (part.GetValueOrDefault("rider_name") is null ? "" : $"<p>Your rider is <strong>{Encode(part.Text("rider_name"))}</strong>.</p>");
             body += Estimate(status, order, part, zoneMinutes, now);
             if (status == "Delivered")
             {
@@ -72,15 +71,15 @@ internal static class CustomerOrders
             // Cancel_Order refunds everything that was paid and not yet refunded (helper_Refund); the payment amount equals the order total.
             var refund = EGP(Math.Max(Number(order, "total_amount") - Number(order, "refunded_amount"), 0));
             var destination = order.Text("payment_method") == "Cash" ? "It is recorded against your cash payment, so nothing is added to your wallet." : "It will be added to your wallet balance.";
-            content += Panel("Cancel order", $"<p>If you cancel, you get back <strong>{refund}</strong>. {destination}</p>" +
-                html.Post(ctx, $"/shop/orders/{id}", Hidden("action", "cancel"), "Cancel order", $"Cancel order {id}? This cannot be undone. {refund} will be refunded. {destination}"));
+            aside += Panel("Cancel order", $"<p>If you cancel, you get back <strong>{refund}</strong>. {destination}</p>" +
+                html.Post(ctx, $"/shop/orders/{id}", Hidden("action", "cancel"), "Cancel order", $"Cancel order {id}? This cannot be undone. {refund} will be refunded. {destination}", css: "danger"));
         }
         var addresses = await db.QueryAsync("SELECT * FROM dbo.h_MyAddresses(@id) WHERE zone_name=@zone ORDER BY description", ct,
             Int("@id", UserId(ctx)), Text("@zone", order.Text("zone_name"), 50));
-        if (addresses.Count > 0) content += Panel("Reorder", html.Post(ctx, $"/shop/orders/{id}", Hidden("action", "reorder") +
+        if (addresses.Count > 0) aside += Panel("Order this again", html.Post(ctx, $"/shop/orders/{id}", Hidden("action", "reorder") +
             Select("Delivery address", "address_id", Options(addresses, "address_id", "description")), "Copy to cart",
-            "Copy available items into a new cart and make the selected address active?"));
-        return html.Page(ctx, $"Order {id}", content + Link("/shop/orders", "Back to orders"));
+            "Copy available items into a new cart and make the selected address active?", css: "secondary"));
+        return html.Page(ctx, $"Order {id}", content + $"</div><aside>{aside}</aside></div>" + Link("/shop/orders", "Back to orders"));
     }
 
     // Predicts when a part of an order arrives from data the database already has:
@@ -109,8 +108,10 @@ internal static class CustomerOrders
         }
         else return "";
         var left = (int)Math.Round((arrival - now).TotalMinutes);
-        string when = left > 0 ? $"in about {left} min" : "running late, it should arrive any minute";
-        return $"<p class='eta{(left > 0 ? "" : " late")}'><strong>Estimated arrival {arrival.ToString("dd MMM, HH:mm", CultureInfo.InvariantCulture)}</strong> · {Encode(when)}<small>{Encode(basis)}</small></p>";
+        // "Any minute" stops being true after a few hours, so say plainly that the delivery is overdue.
+        if (left < -180) return $"<p class='eta late'><strong>Overdue since {arrival.ToString("dd MMM, HH:mm", CultureInfo.InvariantCulture)}</strong><small>The rider has not marked this delivery as finished.</small></p>";
+        string when = left > 0 ? $"In about {left} min" : "Running late, it should arrive any minute";
+        return $"<p class='eta{(left > 0 ? "" : " late")}'><strong>Estimated arrival {arrival.ToString("dd MMM, HH:mm", CultureInfo.InvariantCulture)}</strong><span>{Encode(when)}</span><small>{Encode(basis)}</small></p>";
     }
 
     private static async Task<IResult> Act(HttpContext ctx, Database db, int id)
@@ -141,7 +142,8 @@ internal static class CustomerOrders
         var ct = ctx.RequestAborted;
         var addresses = await db.QueryAsync("SELECT * FROM dbo.h_MyAddresses(@id) ORDER BY description", ct, Int("@id", UserId(ctx)));
         var zones = await db.QueryAsync("SELECT * FROM dbo.h_ZoneList ORDER BY zone_name", ct);
-        string content = Heading("Customer", "Edit addresses", "Update the description or zone of a saved address.") + Message(ctx, ("saved", "Address updated."));
+        string content = Heading("Edit addresses", "Update the description or zone of a saved address.") + Message(ctx, ("saved", "Address updated."));
+        if (addresses.Count == 0) content += "<p class='muted'>You have no saved addresses yet.</p>";
         foreach (var address in addresses)
             content += Panel(address.Text("description"), html.Post(ctx, "/shop/addresses", Hidden("address_id", address.Number("address_id")) +
                 Input("Description", "description", 150, extra: Value(address.Text("description"))) +
